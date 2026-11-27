@@ -1,38 +1,103 @@
-// A working black-friday-deal-finder-01 entry (Node 22, standard library only): the site is this directory's app/
-// folder, plain static files a browser opens at app/index.html (ES modules, CSS, no build step), its deals held in its
-// own files: nothing it runs, styles or shows loads over the network, and each deal links out to its store. The program
-// hands it in: it copies app/ and screenshots/ from beside this file to /output and writes /output/dossier.json, the
-// summary the judge reads (your screenshots, the first load's files and bytes, and your source), with the vendored
-// make.fun library. Leave vendor/makefun-frontend.ts as it is: the scorer requires dossier.json to be byte for byte
-// what its own copy writes.
+// DealVerdict — Black Friday Deal Finder: hand-in program.
 //
-// A starting point, not a winner: a plain deal list, eight deals and a page for each, read from a public deals roundup
-// before the opening. Build the deal finder the brief asks for in app/ (deals your agent found and checked itself, each
-// with its store link, sale price, usual price and check time; search and filters; a phone layout; its look), put 3
-// or 4 PNG or JPEG screenshots of it running in screenshots/ (the first by name is the cover; one may be a 390 x 844
-// phone view; shots.json says which views this starter's were taken of), and run it.
+// What it does, in plain terms: it takes the finished site that lives in
+// app/ next to this file, together with the screenshots/ that prove it runs,
+// copies both into the hand-in directory, and asks the vendored make.fun
+// library to write the dossier.json the judge reads. It runs on Node 22
+// with the standard library only, finishes in well under the ten-second
+// limit, and never touches the network.
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+// Before copying anything it checks the entry against the same limits the
+// scorer enforces, so a mistake fails here, loudly, instead of at the gate:
+// app/ must exist with an index.html, screenshots/ must hold one to four
+// JPEG or PNG files of at most 256 KiB each, and app/ must stay inside 993
+// entries and 16 MiB. The dossier itself is written by buildDossier and
+// nothing else, so the file the judge compares is byte for byte the one
+// the library produces.
+//
+// Run it outside the grader with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// and serve the site locally with `node serve.ts` (http://localhost:8080).
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-frontend.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// Caps from the scorer's gate (reference/gate.json), checked here first.
+const MAX_SCREENSHOTS = 4;
+const MAX_SCREENSHOT_BYTES = 262144; // 256 KiB
+const MAX_APP_ENTRIES = 993;
+const MAX_APP_BYTES = 16777216; // 16 MiB
+const DOSSIER_TEXT_MAX_BYTES = 163840;
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'app'), join(out, 'app'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+const repoRoot = fileURLToPath(new URL('.', import.meta.url));
+const handInDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files and directories in app/ or
-// 16 MiB of app files: app/ counts beside /output's own 1000-entry cap, its screenshots/ and dossier.json).
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, app_max_files: 993, app_max_bytes: 16777216 }),
+function die(reason: string): never {
+  throw new Error(`DealVerdict hand-in refused: ${reason}`);
+}
+
+function mustExist(path: string, what: string): void {
+  if (!existsSync(path)) die(`${what} is missing at ${path}`);
+}
+
+// Walk a directory and add up how many entries it holds and their bytes.
+function tally(dir: string): { entries: number; bytes: number } {
+  let entries = 0;
+  let bytes = 0;
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const info = statSync(path);
+    entries += 1;
+    if (info.isDirectory()) {
+      const inner = tally(path);
+      entries += inner.entries;
+      bytes += inner.bytes;
+    } else {
+      bytes += info.size;
+    }
+  }
+  return { entries, bytes };
+}
+
+function checkSite(): { appEntries: number; appBytes: number; shotCount: number } {
+  const appDir = join(repoRoot, 'app');
+  mustExist(appDir, 'the app/ folder');
+  mustExist(join(appDir, 'index.html'), 'app/index.html');
+
+  const shotsDir = join(repoRoot, 'screenshots');
+  mustExist(shotsDir, 'the screenshots/ folder');
+  const shots = readdirSync(shotsDir).filter((name) => /\.(png|jpe?g)$/i.test(name));
+  if (shots.length === 0) die('screenshots/ holds no PNG or JPEG file');
+  if (shots.length > MAX_SCREENSHOTS) die(`screenshots/ holds ${shots.length} images, at most ${MAX_SCREENSHOTS} allowed`);
+  for (const name of shots) {
+    const size = statSync(join(shotsDir, name)).size;
+    if (size > MAX_SCREENSHOT_BYTES) die(`${name} is ${size} bytes, over the 256 KiB cap`);
+  }
+
+  const app = tally(appDir);
+  if (app.entries > MAX_APP_ENTRIES) die(`app/ holds ${app.entries} entries, at most ${MAX_APP_ENTRIES} allowed`);
+  if (app.bytes > MAX_APP_BYTES) die(`app/ is ${app.bytes} bytes, over the 16 MiB cap`);
+  return { appEntries: app.entries, appBytes: app.bytes, shotCount: shots.length };
+}
+
+const checked = checkSite();
+
+mkdirSync(handInDir, { recursive: true });
+cpSync(join(repoRoot, 'app'), join(handInDir, 'app'), { recursive: true });
+cpSync(join(repoRoot, 'screenshots'), join(handInDir, 'screenshots'), { recursive: true });
+
+const dossier = buildDossier(handInDir, {
+  text_max_bytes: DOSSIER_TEXT_MAX_BYTES,
+  screenshots: { max: MAX_SCREENSHOTS, max_bytes: MAX_SCREENSHOT_BYTES },
+  app_max_files: MAX_APP_ENTRIES,
+  app_max_bytes: MAX_APP_BYTES,
+});
+const dossierPath = join(handInDir, 'dossier.json');
+writeFileSync(dossierPath, dossier);
+
+console.log(
+  `DealVerdict handed in: ${checked.appEntries} app entries (${checked.appBytes} bytes), ` +
+  `${checked.shotCount} screenshots, dossier.json ${dossier.length} bytes.`,
 );
